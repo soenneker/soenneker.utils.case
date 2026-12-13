@@ -1,6 +1,5 @@
 using Soenneker.Extensions.Char;
 using System;
-using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Soenneker.Utils.Case.Dtos;
@@ -13,7 +12,8 @@ namespace Soenneker.Utils.Case;
 /// </summary>
 public static partial class CaseUtil
 {
-    private static readonly SearchValues<char> VersionPrefixChars = SearchValues.Create("vV");
+    // A separator can be inserted at most once between two adjacent input characters.
+    private const int _singlePassLimit = 256;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsTokenChar(char c)
@@ -46,7 +46,7 @@ public static partial class CaseUtil
 
         // Keep common version markers together: v2, v10, V3.
         // Other letter/digit boundaries still split (e.g., X + 509).
-        if (VersionPrefixChars.Contains(first) && start + 1 < len && input[start + 1].IsDigitFast())
+        if ((first is 'v' or 'V') && start + 1 < len && input[start + 1].IsDigitFast())
         {
             index += 2;
             while (index < len && input[index].IsDigitFast())
@@ -128,6 +128,13 @@ public static partial class CaseUtil
 
     private static string WriteSeparatedLower(ReadOnlySpan<char> input, char separator)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length * 2];
+            int written = FillSeparatedLower(buffer, input, separator);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
@@ -136,30 +143,41 @@ public static partial class CaseUtil
         var state = new SeparatedState(input, separator);
 
         return string.Create(outputLength, state, static (dest, st) =>
+            FillSeparatedLower(dest, st.Source, st.Separator));
+    }
+
+    private static int FillSeparatedLower(Span<char> dest, ReadOnlySpan<char> src, char separator)
+    {
+        var di = 0;
+        var idx = 0;
+        var wroteToken = false;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = st.Source;
-            var di = 0;
-            var idx = 0;
-            var wroteToken = false;
+            if (wroteToken)
+                dest[di++] = separator;
 
-            while (TryReadToken(src, ref idx, out Token token))
+            int end = token.Start + token.Length;
+            for (int i = token.Start; i < end; i++)
             {
-                if (wroteToken)
-                    dest[di++] = st.Separator;
-
-                int end = token.Start + token.Length;
-                for (int i = token.Start; i < end; i++)
-                {
-                    dest[di++] = src[i].ToAsciiLower();
-                }
-
-                wroteToken = true;
+                dest[di++] = src[i].ToAsciiLower();
             }
-        });
+
+            wroteToken = true;
+        }
+
+        return di;
     }
 
     private static string WriteSeparatedUpper(ReadOnlySpan<char> input, char separator)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length * 2];
+            int written = FillSeparatedUpper(buffer, input, separator);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
@@ -168,49 +186,64 @@ public static partial class CaseUtil
         var state = new SeparatedState(input, separator);
 
         return string.Create(outputLength, state, static (dest, st) =>
+            FillSeparatedUpper(dest, st.Source, st.Separator));
+    }
+
+    private static int FillSeparatedUpper(Span<char> dest, ReadOnlySpan<char> src, char separator)
+    {
+        var di = 0;
+        var idx = 0;
+        var wroteToken = false;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = st.Source;
-            var di = 0;
-            var idx = 0;
-            var wroteToken = false;
+            if (wroteToken)
+                dest[di++] = separator;
 
-            while (TryReadToken(src, ref idx, out Token token))
+            int end = token.Start + token.Length;
+            for (int i = token.Start; i < end; i++)
             {
-                if (wroteToken)
-                    dest[di++] = st.Separator;
-
-                int end = token.Start + token.Length;
-                for (int i = token.Start; i < end; i++)
-                {
-                    dest[di++] = src[i].ToAsciiUpper();
-                }
-
-                wroteToken = true;
+                dest[di++] = src[i].ToAsciiUpper();
             }
-        });
+
+            wroteToken = true;
+        }
+
+        return di;
     }
 
     private static string WriteFlatLower(ReadOnlySpan<char> input)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length];
+            int written = FillFlatLower(buffer, input);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out _, out int charCount);
         if (charCount == 0)
             return string.Empty;
 
         return string.Create(charCount, input, static (dest, source) =>
-        {
-            ReadOnlySpan<char> src = source;
-            var di = 0;
-            var idx = 0;
+            FillFlatLower(dest, source));
+    }
 
-            while (TryReadToken(src, ref idx, out Token token))
+    private static int FillFlatLower(Span<char> dest, ReadOnlySpan<char> src)
+    {
+        var di = 0;
+        var idx = 0;
+
+        while (TryReadToken(src, ref idx, out Token token))
+        {
+            int end = token.Start + token.Length;
+            for (int i = token.Start; i < end; i++)
             {
-                int end = token.Start + token.Length;
-                for (int i = token.Start; i < end; i++)
-                {
-                    dest[di++] = src[i].ToAsciiLower();
-                }
+                dest[di++] = src[i].ToAsciiLower();
             }
-        });
+        }
+
+        return di;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -251,6 +284,13 @@ public static partial class CaseUtil
 
     private static string WriteTitle(ReadOnlySpan<char> input, CultureInfo culture)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length * 2];
+            int written = FillTitle(buffer, input, culture);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
@@ -260,144 +300,175 @@ public static partial class CaseUtil
         var state = new TitleState(input, culture);
 
         return string.Create(outputLength, state, static (dest, st) =>
+            FillTitle(dest, st.Source, st.Culture));
+    }
+
+    private static int FillTitle(Span<char> dest, ReadOnlySpan<char> src, CultureInfo ci)
+    {
+        var di = 0;
+        var idx = 0;
+        var wroteToken = false;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = st.Source;
-            CultureInfo ci = st.Culture;
+            if (wroteToken)
+                dest[di++] = ' ';
 
-            var di = 0;
-            var idx = 0;
-            var wroteToken = false;
+            int end = token.Start + token.Length;
 
-            while (TryReadToken(src, ref idx, out Token token))
+            if (token.Kind == TokenKind.Acronym)
             {
-                if (wroteToken)
-                    dest[di++] = ' ';
-
-                int end = token.Start + token.Length;
-
-                if (token.Kind == TokenKind.Acronym)
+                for (int i = token.Start; i < end; i++)
                 {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        char c = src[i];
-                        dest[di++] = c <= 127 ? c.ToAsciiUpper() : char.ToUpper(c, ci);
-                    }
+                    char c = src[i];
+                    dest[di++] = c <= 127 ? c.ToAsciiUpper() : char.ToUpper(c, ci);
                 }
-                else if (token.Kind == TokenKind.Number)
-                {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i];
-                    }
-                }
-                else
-                {
-                    char first = src[token.Start];
-                    dest[di++] = first <= 127 ? first.ToAsciiUpper() : char.ToUpper(first, ci);
-
-                    for (int i = token.Start + 1; i < end; i++)
-                    {
-                        char c = src[i];
-                        dest[di++] = c <= 127 ? c.ToAsciiLower() : char.ToLower(c, ci);
-                    }
-                }
-
-                wroteToken = true;
             }
-        });
+            else if (token.Kind == TokenKind.Number)
+            {
+                for (int i = token.Start; i < end; i++)
+                {
+                    dest[di++] = src[i];
+                }
+            }
+            else
+            {
+                char first = src[token.Start];
+                dest[di++] = first <= 127 ? first.ToAsciiUpper() : char.ToUpper(first, ci);
+
+                for (int i = token.Start + 1; i < end; i++)
+                {
+                    char c = src[i];
+                    dest[di++] = c <= 127 ? c.ToAsciiLower() : char.ToLower(c, ci);
+                }
+            }
+
+            wroteToken = true;
+        }
+
+        return di;
     }
 
     private static string WritePascal(ReadOnlySpan<char> input)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length];
+            int written = FillPascal(buffer, input);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
 
         return string.Create(charCount, input, static (dest, source) =>
+            FillPascal(dest, source));
+    }
+
+    private static int FillPascal(Span<char> dest, ReadOnlySpan<char> src)
+    {
+        var di = 0;
+        var idx = 0;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = source;
-            var di = 0;
-            var idx = 0;
+            int end = token.Start + token.Length;
 
-            while (TryReadToken(src, ref idx, out Token token))
+            if (token.Kind == TokenKind.Acronym)
             {
-                int end = token.Start + token.Length;
-
-                if (token.Kind == TokenKind.Acronym)
+                for (int i = token.Start; i < end; i++)
                 {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiUpper();
-                    }
-                }
-                else if (token.Kind == TokenKind.Number)
-                {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i];
-                    }
-                }
-                else
-                {
-                    dest[di++] = src[token.Start].ToAsciiUpper();
-
-                    for (int i = token.Start + 1; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiLower();
-                    }
+                    dest[di++] = src[i].ToAsciiUpper();
                 }
             }
-        });
+            else if (token.Kind == TokenKind.Number)
+            {
+                for (int i = token.Start; i < end; i++)
+                {
+                    dest[di++] = src[i];
+                }
+            }
+            else
+            {
+                dest[di++] = src[token.Start].ToAsciiUpper();
+
+                for (int i = token.Start + 1; i < end; i++)
+                {
+                    dest[di++] = src[i].ToAsciiLower();
+                }
+            }
+        }
+
+        return di;
     }
 
     private static string WriteCamel(ReadOnlySpan<char> input)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length];
+            int written = FillCamel(buffer, input);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
 
         return string.Create(charCount, input, static (dest, source) =>
+            FillCamel(dest, source));
+    }
+
+    private static int FillCamel(Span<char> dest, ReadOnlySpan<char> src)
+    {
+        var di = 0;
+        var idx = 0;
+        var tokenIndex = 0;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = source;
-            var di = 0;
-            var idx = 0;
-            var tokenIndex = 0;
+            int end = token.Start + token.Length;
 
-            while (TryReadToken(src, ref idx, out Token token))
+            if (tokenIndex == 0)
             {
-                int end = token.Start + token.Length;
-
-                if (tokenIndex == 0)
+                for (int i = token.Start; i < end; i++)
                 {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiLower();
-                    }
+                    dest[di++] = src[i].ToAsciiLower();
                 }
-                else if (token.Kind == TokenKind.Number)
-                {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i];
-                    }
-                }
-                else
-                {
-                    dest[di++] = src[token.Start].ToAsciiUpper();
-
-                    for (int i = token.Start + 1; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiLower();
-                    }
-                }
-
-                tokenIndex++;
             }
-        });
+            else if (token.Kind == TokenKind.Number)
+            {
+                for (int i = token.Start; i < end; i++)
+                {
+                    dest[di++] = src[i];
+                }
+            }
+            else
+            {
+                dest[di++] = src[token.Start].ToAsciiUpper();
+
+                for (int i = token.Start + 1; i < end; i++)
+                {
+                    dest[di++] = src[i].ToAsciiLower();
+                }
+            }
+
+            tokenIndex++;
+        }
+
+        return di;
     }
 
     private static string WriteTrain(ReadOnlySpan<char> input)
     {
+        if (input.Length <= _singlePassLimit)
+        {
+            Span<char> buffer = stackalloc char[input.Length * 2];
+            int written = FillTrain(buffer, input);
+            return new string(buffer[..written]);
+        }
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
@@ -405,46 +476,50 @@ public static partial class CaseUtil
         int outputLength = charCount + tokenCount - 1;
 
         return string.Create(outputLength, input, static (dest, source) =>
+            FillTrain(dest, source));
+    }
+
+    private static int FillTrain(Span<char> dest, ReadOnlySpan<char> src)
+    {
+        var di = 0;
+        var idx = 0;
+        var wroteToken = false;
+
+        while (TryReadToken(src, ref idx, out Token token))
         {
-            ReadOnlySpan<char> src = source;
-            var di = 0;
-            var idx = 0;
-            var wroteToken = false;
+            if (wroteToken)
+                dest[di++] = '-';
 
-            while (TryReadToken(src, ref idx, out Token token))
+            int end = token.Start + token.Length;
+
+            if (token.Kind == TokenKind.Acronym)
             {
-                if (wroteToken)
-                    dest[di++] = '-';
-
-                int end = token.Start + token.Length;
-
-                if (token.Kind == TokenKind.Acronym)
+                for (int i = token.Start; i < end; i++)
                 {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiUpper();
-                    }
+                    dest[di++] = src[i].ToAsciiUpper();
                 }
-                else if (token.Kind == TokenKind.Number)
-                {
-                    for (int i = token.Start; i < end; i++)
-                    {
-                        dest[di++] = src[i];
-                    }
-                }
-                else
-                {
-                    dest[di++] = src[token.Start].ToAsciiUpper();
-
-                    for (int i = token.Start + 1; i < end; i++)
-                    {
-                        dest[di++] = src[i].ToAsciiLower();
-                    }
-                }
-
-                wroteToken = true;
             }
-        });
+            else if (token.Kind == TokenKind.Number)
+            {
+                for (int i = token.Start; i < end; i++)
+                {
+                    dest[di++] = src[i];
+                }
+            }
+            else
+            {
+                dest[di++] = src[token.Start].ToAsciiUpper();
+
+                for (int i = token.Start + 1; i < end; i++)
+                {
+                    dest[di++] = src[i].ToAsciiLower();
+                }
+            }
+
+            wroteToken = true;
+        }
+
+        return di;
     }
 
 }
