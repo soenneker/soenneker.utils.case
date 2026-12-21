@@ -225,4 +225,39 @@ public sealed class CaseUtilTests
 
         result.Should().Be(expected);
     }
+
+    [Test]
+    public void LongAsciiWords_PreserveAcronymsAndConvertSingleWords()
+    {
+        foreach (int length in new[] { 63, 64, 256, 257 })
+        {
+            string lower = new('a', length);
+            string upper = new('A', length);
+            string title = "A" + lower[1..];
+
+            CaseUtil.ToFlat(upper).Should().Be(lower);
+            CaseUtil.ToKebab(upper).Should().Be(lower);
+            CaseUtil.ToUpperSnake(lower).Should().Be(upper);
+            CaseUtil.ToCamel(upper).Should().Be(lower);
+            CaseUtil.ToTrain(lower).Should().Be(title);
+            CaseUtil.ToPascal(lower).Should().Be(title);
+            CaseUtil.ToTitle(upper).Should().Be(upper);
+        }
+    }
+
+    [Test]
+    public void MixedTokens_PreserveVersionsDigitsAndUnicodeLetters()
+    {
+        const string input = "XMLParser-v12alpha_école١beta";
+        CaseUtil.ToPascal(input).Should().Be("XMLParserV12Alphaécole١Beta");
+        CaseUtil.ToFlat(input).Should().Be("xmlparserv12alphaécole١beta");
+        CaseUtil.ToTitle("The Quick Brown Fox").Should().BeSameAs("The Quick Brown Fox");
+    }
+
+    [Test]
+    public void NormalizeKebab_CopiesLongPrefixAndCollapsesRuns()
+    {
+        string prefix = new('x', 300);
+        CaseUtil.NormalizeKebab("--" + prefix + "---y--z--").Should().Be(prefix + "-y-z");
+    }
 }

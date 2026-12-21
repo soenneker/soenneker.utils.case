@@ -13,6 +13,7 @@ namespace Soenneker.Utils.Case;
 public static partial class CaseUtil
 {
     // A separator can be inserted at most once between two adjacent input characters.
+    private const int _singleWordThreshold = 64;
     private const int _singlePassLimit = 256;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -126,10 +127,34 @@ public static partial class CaseUtil
         }
     }
 
+    private static string? TryConvertSingleWord(ReadOnlySpan<char> input, bool capitalize, string? original = null)
+    {
+        if (!input.ContainsAnyExceptInRange('a', 'z'))
+        {
+            if (!capitalize)
+                return input.ToString();
+
+            return string.Create(input.Length, input, static (dest, source) =>
+            {
+                dest[0] = source[0].ToAsciiUpper();
+                source[1..].CopyTo(dest[1..]);
+            });
+        }
+
+        if (input.ContainsAnyExceptInRange('A', 'Z'))
+            return null;
+
+        return capitalize ? original ?? input.ToString() : string.Create(input.Length, input, static (dest, source) =>
+            System.Text.Ascii.ToLower(source, dest, out _));
+    }
+
     private static string WriteSeparatedLower(ReadOnlySpan<char> input, char separator)
     {
         if (input.Length >= 16 && !input.ContainsAnyExceptInRange('a', 'z'))
             return input.ToString();
+
+        if (input.Length >= _singleWordThreshold && !input.ContainsAnyExceptInRange('A', 'Z'))
+            return string.Create(input.Length, input, static (dest, source) => System.Text.Ascii.ToLower(source, dest, out _));
 
         if (input.Length <= _singlePassLimit)
         {
@@ -174,6 +199,15 @@ public static partial class CaseUtil
 
     private static string WriteSeparatedUpper(ReadOnlySpan<char> input, char separator)
     {
+        if (input.Length >= _singleWordThreshold)
+        {
+            if (!input.ContainsAnyExceptInRange('A', 'Z'))
+                return input.ToString();
+
+            if (!input.ContainsAnyExceptInRange('a', 'z'))
+                return string.Create(input.Length, input, static (dest, source) => System.Text.Ascii.ToUpper(source, dest, out _));
+        }
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length * 2];
@@ -215,8 +249,23 @@ public static partial class CaseUtil
         return di;
     }
 
+    private static int CountLettersAndDigits(ReadOnlySpan<char> input)
+    {
+        int count = 0;
+        foreach (char c in input)
+        {
+            if (char.IsLetterOrDigit(c))
+                count++;
+        }
+
+        return count;
+    }
+
     private static string WriteFlatLower(ReadOnlySpan<char> input)
     {
+        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: false) is { } word)
+            return word;
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length];
@@ -224,7 +273,7 @@ public static partial class CaseUtil
             return new string(buffer[..written]);
         }
 
-        ComputeTokenStats(input, out _, out int charCount);
+        int charCount = CountLettersAndDigits(input);
         if (charCount == 0)
             return string.Empty;
 
@@ -234,16 +283,11 @@ public static partial class CaseUtil
 
     private static int FillFlatLower(Span<char> dest, ReadOnlySpan<char> src)
     {
-        var di = 0;
-        var idx = 0;
-
-        while (TryReadToken(src, ref idx, out Token token))
+        int di = 0;
+        foreach (char c in src)
         {
-            int end = token.Start + token.Length;
-            for (int i = token.Start; i < end; i++)
-            {
-                dest[di++] = src[i].ToAsciiLower();
-            }
+            if (char.IsLetterOrDigit(c))
+                dest[di++] = c.ToAsciiLower();
         }
 
         return di;
@@ -285,13 +329,17 @@ public static partial class CaseUtil
         return WriteSeparatedLower(input, ' ');
     }
 
-    private static string WriteTitle(ReadOnlySpan<char> input, CultureInfo culture)
+    private static string WriteTitle(ReadOnlySpan<char> input, CultureInfo culture, string? original = null)
     {
+        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: true, original) is { } word)
+            return word;
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length * 2];
             int written = FillTitle(buffer, input, culture);
-            return new string(buffer[..written]);
+            ReadOnlySpan<char> result = buffer[..written];
+            return original is not null && result.SequenceEqual(input) ? original : new string(result);
         }
 
         ComputeTokenStats(input, out int tokenCount, out int charCount);
@@ -342,7 +390,8 @@ public static partial class CaseUtil
                 for (int i = token.Start + 1; i < end; i++)
                 {
                     char c = src[i];
-                    dest[di++] = c <= 127 ? c.ToAsciiLower() : char.ToLower(c, ci);
+                    // The rest of a word contains lowercase letters or version digits.
+                    dest[di++] = c <= 127 ? c : char.ToLower(c, ci);
                 }
             }
 
@@ -354,6 +403,9 @@ public static partial class CaseUtil
 
     private static string WritePascal(ReadOnlySpan<char> input)
     {
+        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: true) is { } word)
+            return word;
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length];
@@ -361,8 +413,8 @@ public static partial class CaseUtil
             return new string(buffer[..written]);
         }
 
-        ComputeTokenStats(input, out int tokenCount, out int charCount);
-        if (tokenCount == 0)
+        int charCount = CountLettersAndDigits(input);
+        if (charCount == 0)
             return string.Empty;
 
         return string.Create(charCount, input, static (dest, source) =>
@@ -371,35 +423,22 @@ public static partial class CaseUtil
 
     private static int FillPascal(Span<char> dest, ReadOnlySpan<char> src)
     {
-        var di = 0;
-        var idx = 0;
-
-        while (TryReadToken(src, ref idx, out Token token))
+        int di = 0;
+        bool capitalize = true;
+        foreach (char c in src)
         {
-            int end = token.Start + token.Length;
-
-            if (token.Kind == TokenKind.Acronym)
+            if (c.IsLetterFast())
             {
-                for (int i = token.Start; i < end; i++)
-                {
-                    dest[di++] = src[i].ToAsciiUpper();
-                }
-            }
-            else if (token.Kind == TokenKind.Number)
-            {
-                for (int i = token.Start; i < end; i++)
-                {
-                    dest[di++] = src[i];
-                }
+                // Uppercase boundaries are already capitalized, including acronyms.
+                dest[di++] = capitalize ? c.ToAsciiUpper() : c;
+                capitalize = false;
             }
             else
             {
-                dest[di++] = src[token.Start].ToAsciiUpper();
+                if (c.IsDigitFast())
+                    dest[di++] = c;
 
-                for (int i = token.Start + 1; i < end; i++)
-                {
-                    dest[di++] = src[i].ToAsciiLower();
-                }
+                capitalize = true;
             }
         }
 
@@ -408,6 +447,9 @@ public static partial class CaseUtil
 
     private static string WriteCamel(ReadOnlySpan<char> input)
     {
+        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: false) is { } word)
+            return word;
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length];
@@ -415,8 +457,8 @@ public static partial class CaseUtil
             return new string(buffer[..written]);
         }
 
-        ComputeTokenStats(input, out int tokenCount, out int charCount);
-        if (tokenCount == 0)
+        int charCount = CountLettersAndDigits(input);
+        if (charCount == 0)
             return string.Empty;
 
         return string.Create(charCount, input, static (dest, source) =>
@@ -465,6 +507,9 @@ public static partial class CaseUtil
 
     private static string WriteTrain(ReadOnlySpan<char> input)
     {
+        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: true) is { } word)
+            return word;
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length * 2];

@@ -131,7 +131,7 @@ public static partial class CaseUtil
         if (value.IsNullOrWhiteSpace())
             return string.Empty;
 
-        return WriteTitle(value.AsSpan(), culture ?? CultureInfo.InvariantCulture);
+        return WriteTitle(value.AsSpan(), culture ?? CultureInfo.InvariantCulture, value);
     }
 
     /// <summary>
@@ -146,55 +146,45 @@ public static partial class CaseUtil
         if (input.Length == 0)
             return string.Empty;
 
-        if (input.IndexOf("--") < 0)
+        int first = input.IndexOf("--");
+        if (first < 0)
             return input.ToString();
 
-        var len = 0;
-        var prevWasDash = true;
-
-        for (var i = 0; i < input.Length; i++)
+        if (input.Length <= _singlePassLimit)
         {
-            char c = input[i];
-
-            if (c == '-')
-            {
-                if (!prevWasDash)
-                {
-                    len++;
-                    prevWasDash = true;
-                }
-
-                continue;
-            }
-
-            len++;
-            prevWasDash = false;
+            Span<char> buffer = stackalloc char[input.Length];
+            input[..first].CopyTo(buffer);
+            int written = first + CollapseDashes(input[first..], buffer[first..]);
+            return new string(buffer[..written]);
         }
 
-        return string.Create(len, input, static (dest, src) =>
+        int length = first;
+        bool dash = false;
+        foreach (char c in input[first..])
         {
-            var di = 0;
-            var prevWasDash = true;
+            if (!dash || c != '-')
+                length++;
 
-            for (var i = 0; i < src.Length; i++)
-            {
-                char c = src[i];
+            dash = c == '-';
+        }
 
-                if (c == '-')
-                {
-                    if (!prevWasDash)
-                    {
-                        dest[di++] = '-';
-                        prevWasDash = true;
-                    }
+        return string.Create(length, input, static (dest, src) => CollapseDashes(src, dest));
+    }
 
-                    continue;
-                }
+    private static int CollapseDashes(ReadOnlySpan<char> input, Span<char> destination)
+    {
+        int written = 0;
+        bool dash = false;
+        foreach (char c in input)
+        {
+            // The trimmed input ends in a non-dash, so a skipped dash always has room.
+            destination[written] = c;
+            if (!dash || c != '-')
+                written++;
 
-                dest[di++] = c;
-                prevWasDash = false;
-            }
+            dash = c == '-';
+        }
 
-        });
+        return written;
     }
 }
