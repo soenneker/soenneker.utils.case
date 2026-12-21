@@ -128,6 +128,9 @@ public static partial class CaseUtil
 
     private static string WriteSeparatedLower(ReadOnlySpan<char> input, char separator)
     {
+        if (input.Length >= 16 && !input.ContainsAnyExceptInRange('a', 'z'))
+            return input.ToString();
+
         if (input.Length <= _singlePassLimit)
         {
             Span<char> buffer = stackalloc char[input.Length * 2];
