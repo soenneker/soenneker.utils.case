@@ -5,6 +5,23 @@ namespace Soenneker.Utils.Case.Tests;
 public sealed class CaseUtilTests
 {
     [Test]
+    public void Long_titles_preserve_acronyms_versions_and_word_boundaries()
+    {
+        string title = new string('A', 300) + " V42 API Server";
+        CaseUtil.ToTitle(title).Should().Be(title);
+        CaseUtil.ToTitle(title.Replace(" V42 API Server", "-v42 API Server ")).Should().Be(title);
+        CaseUtil.ToTitle(title.Replace(" API Server", " APIServer")).Should().Be(title);
+    }
+
+    [Test]
+    public void Long_mixed_values_preserve_digits_and_normalize_only_repeated_dashes()
+    {
+        string prefix = new string('X', 300);
+        CaseUtil.NormalizeKebab("--" + prefix + "----B-C---").Should().Be(prefix + "-B-C");
+        CaseUtil.ToFlat(prefix + "V23a").Should().Be(new string('x', 300) + "v23a");
+    }
+
+    [Test]
     public void KebabToCamel_EmptyString_ReturnsEmpty()
     {
         string result = CaseUtil.ToCamel("");

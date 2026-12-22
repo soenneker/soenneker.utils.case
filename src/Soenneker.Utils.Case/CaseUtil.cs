@@ -1,5 +1,6 @@
 using Soenneker.Extensions.Char;
 using System;
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Soenneker.Utils.Case.Dtos;
@@ -261,9 +262,23 @@ public static partial class CaseUtil
         return count;
     }
 
+    private static readonly SearchValues<char> _asciiLettersAndDigits =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+
+    private static string? TryFlattenAscii(ReadOnlySpan<char> input)
+    {
+        if (!input.ContainsAnyExceptInRange('a', 'z'))
+            return input.ToString();
+
+        if (input.ContainsAnyExcept(_asciiLettersAndDigits))
+            return null;
+
+        return string.Create(input.Length, input, static (dest, source) => System.Text.Ascii.ToLower(source, dest, out _));
+    }
+
     private static string WriteFlatLower(ReadOnlySpan<char> input)
     {
-        if (input.Length >= _singleWordThreshold && TryConvertSingleWord(input, capitalize: false) is { } word)
+        if (input.Length >= _singleWordThreshold && TryFlattenAscii(input) is { } word)
             return word;
 
         if (input.Length <= _singlePassLimit)
@@ -342,6 +357,11 @@ public static partial class CaseUtil
             return original is not null && result.SequenceEqual(input) ? original : new string(result);
         }
 
+        // Avoid a second tokenization pass for medium titles. Bound the rental and
+        // retain exact sizing for larger inputs.
+        if (input.Length <= 16_384)
+            return WritePooledTitle(input, culture, original);
+
         ComputeTokenStats(input, out int tokenCount, out int charCount);
         if (tokenCount == 0)
             return string.Empty;
@@ -352,6 +372,22 @@ public static partial class CaseUtil
 
         return string.Create(outputLength, state, static (dest, st) =>
             FillTitle(dest, st.Source, st.Culture));
+    }
+
+    private static string WritePooledTitle(ReadOnlySpan<char> input, CultureInfo culture, string? original)
+    {
+        char[] buffer = ArrayPool<char>.Shared.Rent(input.Length * 2);
+        try
+        {
+            int written = FillTitle(buffer, input, culture);
+            ReadOnlySpan<char> result = buffer.AsSpan(0, written);
+            return original is not null && result.SequenceEqual(input) ? original : new string(result);
+        }
+        finally
+        {
+            buffer.AsSpan(0, input.Length * 2).Clear();
+            ArrayPool<char>.Shared.Return(buffer);
+        }
     }
 
     private static int FillTitle(Span<char> dest, ReadOnlySpan<char> src, CultureInfo ci)

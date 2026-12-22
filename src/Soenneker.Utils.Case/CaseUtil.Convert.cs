@@ -158,6 +158,12 @@ public static partial class CaseUtil
             return new string(buffer[..written]);
         }
 
+        // One repeated run only needs two copies, even on very long paths.
+        ReadOnlySpan<char> suffix = input[(first + 2)..];
+        suffix = suffix[suffix.IndexOfAnyExcept('-')..];
+        if (suffix.IndexOf("--") < 0)
+            return string.Concat(input[..(first + 1)], suffix);
+
         int length = first;
         bool dash = false;
         foreach (char c in input[first..])
